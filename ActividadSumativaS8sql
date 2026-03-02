@@ -1,0 +1,375 @@
+/*
+---------------------------------------------------------------------------------------------
+     Actividad Sumativa semana 8: Desarrollando programas PL/SQL en la Base de Datos
+---------------------------------------------------------------------------------------------
+ Nombre estudiante: Elizabeth Arévalo
+ Carrera: Analista Programador Computacional
+ 
+*/
+ 
+ 
+-- CASO 1: Actualizando tabla TOTAL_CONSUMOS --
+
+-- borramos trigger --
+
+BEGIN 
+    EXECUTE IMMEDIATE 'DROP TRIGGER trg_consumo_total';
+EXCEPTION
+    WHEN OTHERS THEN NULL;
+END;
+/
+
+-- creamos trigger --
+CREATE OR REPLACE TRIGGER trg_consumo_total
+AFTER INSERT OR UPDATE OR DELETE ON consumo
+
+FOR EACH ROW
+
+DECLARE
+v_delta NUMBER := 0; -- delta (que se usa en matematicas, representa el cambio o diferencia entre 2 valores o estados) por eso la usaremos para guardar el cambio que le haremos al total, si es positivo aumenta el total, si es negativo disminuye, y si no hay diferencia pues no cambia
+v_id_huesped NUMBER(6);
+
+BEGIN
+-- 1. Identificamos el huesped que cambia su consumo
+
+-- NOTA: :old es la version antigua del registro, :new es la nueva version, entonces con NVL hacemos que sii no existe el 1ero que existe nos da el segundo 
+-- por lo que cuando se haga un insert el :NEW.id_huesped = (nuevo id) pero el :OLD.id_huesped = NULL
+-- cuando se haga delete  :NEW.id_huesped = NULL peroo :OLD.id_huesped = (antiguo id)
+-- en el caso del update sería algo así  :NEW.id_huesped = id_huesped :OLD.id_huesped = id_huesped (como el id no cambia pues se usa el que está)
+
+v_id_huesped := NVL(:NEW.id_huesped, :OLD.id_huesped);
+
+-- 2. Calculamos el delta segun la operacion que hagamos
+
+IF INSERTING THEN -- si insertamos un nuevo consumo el total debe aumentar en ese monto
+    v_delta := :NEW.monto;
+    
+ELSIF DELETING THEN -- si eliminamos un consumo, ese monto ya no cuenta así que se debe restar del total
+    v_delta := -:OLD.monto;
+    
+ELSIF UPDATING THEN -- y si cambiamos el monto con update quitamos lo viejo y agregamos lo nuevo, es deir ajustamos por diferencia
+    v_delta := :NEW.monto - :OLD.monto;
+END IF;
+
+-- 3. Ahorita aplicamos delta al total con UPDATE
+-- NOTA: recordar que la idea es TOTAL NUEVO = TOTAL ACTUAL + DELTA
+UPDATE total_consumos
+    SET monto_consumos = monto_consumos + v_delta
+WHERE id_huesped = v_id_huesped;
+
+-- en el caso de que no existiese el huesped en la tabla total consumos, la creamos con el INSERT
+IF SQL%ROWCOUNT = 0 THEN
+
+    INSERT INTO total_consumos(id_huesped, monto_consumos)
+    VALUES(v_id_huesped, v_delta);
+    
+END IF;
+
+END;
+/
+SHOW ERRORS; -- nos dice donde está el error, el tipo y lo que lo causó
+
+
+-- Consultas de prueba (para verificar si funcionó mi trigger las ejecutaré antes y despues de ejecutar el bloque anonimo :0)--
+SELECT * FROM consumo WHERE id_consumo IN(11473, 10688); -- verificamos los registros de consumo de los id´s correspondientes (pues eliminaremos uno y actualizaremos el otro)y averiguamos id´s de huespedes
+
+SELECT * FROM total_consumos WHERE id_huesped IN (340006, 340004, 340008); -- vemos los totales de los huespedes involucrados
+
+/* 
+ -- VALORES ANTES DE EJECUTAR NUESTRO BLOQUE ANÓNIMO --
+
+-- tabla consumo --
+ID_CONSUMO  ID_RESERVA  ID_HUESPED  MONTO
+     10688	       873	    340008	  117
+     11473	      1583	    340004	   63
+     
+-- tabla total_consumos --
+ID_HUESPED  MONTO_CONSUMOS
+    340004	           158
+    340006	           278
+    340008	           211
+
+*/
+
+-- Bloque Anónimo con las operaciones necesarias --
+BEGIN
+    --1.Hacemos INSERT a nuevo consumo con id siguiente al ultimo
+    INSERT INTO consumo (id_consumo, id_reserva, id_huesped, monto)
+        VALUES (
+            (SELECT MAX(id_consumo) + 1 FROM consumo), --id_consumo
+            1587, -- id_reserva
+            340006, -- id_huesped
+            150 -- monto
+        );
+    
+    -- 2.Con DELETE eliminamos el consumo 11473
+    DELETE FROM consumo WHERE id_consumo = 11473;
+    
+    --3.Hacemos un UPDATE al monto del consumo 
+    UPDATE consumo SET monto = 95 WHERE id_consumo = 10688;
+    
+    COMMIT;
+END;
+/
+
+desc detalle_diario_huespedes
+------------------ -------- ------------ 
+ID_HUESPED         NOT NULL NUMBER(6)    
+NOMBRE             NOT NULL VARCHAR2(60) 
+AGENCIA            NOT NULL VARCHAR2(40) 
+ALOJAMIENTO        NOT NULL NUMBER(8)    
+CONSUMOS           NOT NULL NUMBER(8)    
+TOURS              NOT NULL NUMBER(8)    
+SUBTOTAL_PAGO      NOT NULL NUMBER(8)    
+DESCUENTO_CONSUMOS NOT NULL NUMBER(8)    
+DESCUENTOS_AGENCIA NOT NULL NUMBER(8)    
+TOTAL              NOT NULL NUMBER(8)    
+
+desc reg_errores
+-------------- -------- ------------- 
+ID_ERROR       NOT NULL NUMBER        
+NOMSUBPROGRAMA NOT NULL VARCHAR2(200) 
+MSG_ERROR               VARCHAR2(300) 
+
+
+
+
+-- CASO 2: 
+
+--1.Hacemos nuestras 2 funciones almacenadas
+CREATE OR REPLACE FUNCTION fn_agencia_huesped (
+    p_id_huesped IN NUMBER -- recibe p_id_huesped in number que es el id del huesped que consultaremos
+) RETURN VARCHAR2 -- devuelve el nombre de la agencia que está en texto (varchar2) 
+IS
+    v_agencia AGENCIA.NOM_AGENCIA%TYPE; -- variable que creamos para guardar el nombre de la agencia (con el mismo tipo de dato que la columna)
+    v_codigo NUMBER;
+    v_msg VARCHAR2(500);
+    
+BEGIN -- acá buscamos el huesped con el id que nos llegó como parametro, tomamos su id agencia y buscamos en la tabla agencia el nombre correspondiente
+    SELECT a.nom_agencia
+    INTO v_agencia
+    FROM huesped h
+    JOIN agencia a ON a.id_agencia = h.id_agencia
+    WHERE h.id_huesped = p_id_huesped;
+    
+    RETURN v_agencia;
+    
+EXCEPTION
+    WHEN OTHERS THEN
+        v_codigo := SQLCODE;
+        v_msg := SQLERRM;
+    
+        INSERT INTO reg_errores (id_error, nomsubprograma, msg_error) 
+        VALUES(
+            SQ_ERROR.NEXTVAL, --generamos id auto
+           'Error en la función FN_AGENCIA_HUESPED al recuperar la agencia del huésped con ID ' || p_id_huesped, 
+           'Error: ' || v_codigo || ' - ' || v_msg
+        );
+        RETURN 'NO REGISTRA AGENCIA';
+END;
+/
+
+
+CREATE OR REPLACE FUNCTION fn_consumos_usd (
+    p_id_huesped IN NUMBER
+) RETURN NUMBER
+
+IS
+    v_consumos TOTAL_CONSUMOS.MONTO_CONSUMOS%TYPE;
+    v_codigo NUMBER;
+    v_msg VARCHAR2(500);
+BEGIN
+    -- buscamos el monto de consumos del huesped
+    SELECT monto_consumos
+    INTO v_consumos
+    FROM total_consumos
+    WHERE id_huesped = p_id_huesped;
+    
+    RETURN v_consumos;
+
+EXCEPTION
+    WHEN OTHERS THEN
+    -- capturamos los valores en las variables --
+    v_codigo := SQLCODE;
+    v_msg := SQLERRM;
+    
+        INSERT INTO reg_errores (id_error, nomsubprograma, msg_error) 
+        VALUES(
+            sq_error.NEXTVAL,
+            'Error en la funcion FN_CONSUMOS_USD al recuperar los consumos del huesped con el ID ' || p_id_huesped,
+             'Error: ' || v_codigo || ' - ' || v_msg
+        );
+        RETURN 0;
+        
+END fn_consumos_usd;
+/
+SHOW ERRORS;  
+    
+--2.Hacemos package --
+-- SPEC (declaración publica del package)
+CREATE OR REPLACE PACKAGE pk_tours AS
+
+    FUNCTION fn_tours_usd (p_id_huesped NUMBER)
+    RETURN NUMBER;
+    
+END pk_tours;
+/
+-- BODY del package (definimos cómo funciona nuestro package)
+CREATE OR REPLACE PACKAGE BODY pk_tours AS
+    FUNCTION fn_tours_usd (p_id_huesped NUMBER)
+    RETURN NUMBER
+    IS
+    v_total NUMBER := 0; --declaramos variable interna que guarda el resultado
+ 
+    BEGIN
+        SELECT NVL(SUM(t.valor_tour * NVL(ht.num_personas,1)),0) -- calculamos la suma del valor del tour * num personas, si es null -> 1 y si la suma completa es null -> 0, así con sum que devuelve null y con nvl que transforma en 0 cumplimos con que si no tienen tour -> 0
+        INTO v_total-- y guardamos en v_total
+        FROM huesped_tour ht
+        JOIN tour t ON ht.id_tour = t.id_tour
+        WHERE ht.id_huesped = p_id_huesped;
+    
+        RETURN v_total;
+        
+    END fn_tours_usd;
+    
+END pk_tours;
+/
+
+-- lo probamos --
+SELECT pk_tours.fn_tours_usd(340014) FROM dual; 
+
+SELECT SUM(t.valor_tour * NVL(ht.num_personas,1))
+FROM huesped_tour ht
+JOIN tour t ON ht.id_tour = t.id_tour
+WHERE ht.id_huesped = 340014;
+
+
+-- CREAMOS NUESTRO PROCEDIMIENTO ALMACENADO :D --
+CREATE OR REPLACE PROCEDURE pr_cobranza_diaria (
+    p_fecha_proceso IN DATE,
+    p_tipo_cambio IN NUMBER
+) IS
+
+    CURSOR c_huespedes IS
+      SELECT
+        h.id_huesped,
+        h.nom_huesped,
+        h.appat_huesped,
+        h.apmat_huesped,
+        r.estadia AS noches,
+        hab.valor_habitacion AS valor_hab_diario_usd,
+        hab.valor_minibar    AS valor_minibar_diario_usd
+      FROM reserva r
+      JOIN huesped h           ON h.id_huesped = r.id_huesped
+      JOIN detalle_reserva dr  ON dr.id_reserva = r.id_reserva
+      JOIN habitacion hab      ON hab.id_habitacion = dr.id_habitacion
+      WHERE TRUNC(r.ingreso + r.estadia) = TRUNC(p_fecha_proceso);
+        
+    -- declaramos variables --
+    v_nombre_completo VARCHAR2(60);
+    v_agencia         VARCHAR2(40);
+    
+    v_noches          NUMBER;
+    v_cant_personas   NUMBER;
+    
+    -- montos en usd --
+    v_alojamiento_usd NUMBER;
+    v_consumos_usd    NUMBER;
+    v_tours_usd       NUMBER;
+    v_personas_usd    NUMBER;
+
+    v_base_desc_usd   NUMBER;  -- (alojamiento + consumos + valor personas)
+    v_desc_agencia_usd NUMBER; -- 12% si Viajes Alberti
+    v_desc_consumos_usd NUMBER; -- no definido => 0
+
+    
+    v_subtotal_usd    NUMBER;  -- base + tours
+    v_total_usd       NUMBER;
+
+    -- Montos CLP (ROUND)
+    v_alojamiento_clp   NUMBER;
+    v_consumos_clp      NUMBER;
+    v_tours_clp         NUMBER;
+    v_subtotal_clp      NUMBER;
+    v_desc_consumos_clp NUMBER;
+    v_desc_agencia_clp  NUMBER;
+    v_total_clp         NUMBER;
+
+BEGIN
+  -- Limpiamos tablas para re ejecutar
+  DELETE FROM detalle_diario_huespedes;
+  DELETE FROM reg_errores;
+
+  FOR r IN c_huespedes LOOP
+    v_nombre_completo := r.nom_huesped || ' ' || r.appat_huesped || ' ' || r.apmat_huesped;
+
+    v_noches := r.noches;
+
+    -- Cantidad de personas (aca si llegase a no existir en el modelo, asumimos que es 1)
+    v_cant_personas := 1;
+
+    -- Llamamos a subprogramas --
+    v_agencia      := fn_agencia_huesped(r.id_huesped);
+    v_consumos_usd := fn_consumos_usd(r.id_huesped);
+    v_tours_usd    := pk_tours.fn_tours_usd(r.id_huesped);
+
+    -- Alojamiento USD --
+    v_alojamiento_usd := (r.valor_hab_diario_usd + r.valor_minibar_diario_usd) * v_noches;
+
+    -- Valor por personas USD (35000 CLP por persona => convertimos a USD) --
+    v_personas_usd := (35000 * v_cant_personas) / p_tipo_cambio;
+
+    -- Base para descuento de agencia (que seria alojamiento + consumos + valor personas)
+    v_base_desc_usd := v_alojamiento_usd + v_consumos_usd + v_personas_usd;
+    v_desc_consumos_usd := 0;
+
+    -- Calculamos escuento por agencia --
+    IF UPPER(TRIM(v_agencia)) = UPPER('Viajes Alberti') THEN
+      v_desc_agencia_usd := v_base_desc_usd * 0.12;
+    ELSE
+      v_desc_agencia_usd := 0;
+    END IF;
+
+    -- Subtotal a pagar (base + tours) --
+    v_subtotal_usd := v_base_desc_usd + v_tours_usd;
+    
+    -- Total final --
+    v_total_usd := v_subtotal_usd - v_desc_consumos_usd - v_desc_agencia_usd;
+
+    -- Convertimos a CLP y redondeamso
+    v_alojamiento_clp   := ROUND(v_alojamiento_usd * p_tipo_cambio);
+    v_consumos_clp      := ROUND(v_consumos_usd * p_tipo_cambio);
+    v_tours_clp         := ROUND(v_tours_usd * p_tipo_cambio);
+
+    v_subtotal_clp      := ROUND(v_subtotal_usd * p_tipo_cambio);
+    v_desc_consumos_clp := ROUND(v_desc_consumos_usd * p_tipo_cambio);
+    v_desc_agencia_clp  := ROUND(v_desc_agencia_usd * p_tipo_cambio);
+    v_total_clp         := ROUND(v_total_usd * p_tipo_cambio);
+
+-- Insertamos la fila resultado
+    INSERT INTO detalle_diario_huespedes (
+      id_huesped, nombre, agencia,
+      alojamiento, consumos, tours,
+      subtotal_pago, descuento_consumos, descuentos_agencia,
+      total
+    ) VALUES (
+      r.id_huesped, v_nombre_completo, v_agencia,
+      v_alojamiento_clp, v_consumos_clp, v_tours_clp,
+      v_subtotal_clp, v_desc_consumos_clp, v_desc_agencia_clp,
+      v_total_clp
+    );
+
+  END LOOP;
+
+  COMMIT;
+  
+EXCEPTION
+  WHEN OTHERS THEN
+    ROLLBACK;
+    RAISE;
+END pr_cobranza_diaria;
+/
+SHOW ERRORS;
+
+--
+
